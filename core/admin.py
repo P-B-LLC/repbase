@@ -38,6 +38,7 @@ from .models import (
     Sound,
     PostComment,
     CommentReport,
+    DirectMessageReport,
     PostReport,
     RepbaseUser,
     SessionExercise,
@@ -452,6 +453,30 @@ class PostCommentAdmin(admin.ModelAdmin):
     @admin.display(boolean=True, description="reply")
     def is_reply(self, comment):
         return comment.parent_id is not None
+
+
+@admin.register(DirectMessageReport)
+class DirectMessageReportAdmin(admin.ModelAdmin):
+    # No message browser or editable foreign-key selector.
+    list_display = ("id", "created_at", "reviewed")
+    list_filter = ("reviewed",)
+    fields = ("created_at", "sender_id", "recipient_id", "reported_text", "reviewed")
+    readonly_fields = ("created_at", "sender_id", "recipient_id", "reported_text")
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def sender_id(self, obj):
+        return obj.message.sender_id
+
+    def recipient_id(self, obj):
+        return obj.message.recipient_id
+
+    def reported_text(self, obj):
+        return obj.message.body
+
+    def has_add_permission(self, request):
+        return False
 
 
 @admin.register(CommentReport)
