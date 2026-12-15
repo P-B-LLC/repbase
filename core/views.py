@@ -3657,13 +3657,13 @@ def annotate_social_counts(viewer, queryset):
     `distinct=True` on every aggregate, which is a full pass per count; a
     correlated subquery is one indexed lookup and cannot inflate a row.
     """
-    def total(model, field):
+    def total(model, field, *, original=False):
         rows = model.objects.all()
         if model is PostComment:
             rows = visible_comments_for(viewer, rows)
         return Coalesce(
             Subquery(
-                rows.filter(**{field: OuterRef("pk")})
+                rows.filter(**{field: source if original else OuterRef("pk")})
                 .order_by()
                 .values(field)
                 .annotate(n=Count("pk"))
@@ -3672,18 +3672,19 @@ def annotate_social_counts(viewer, queryset):
             Value(0),
         )
 
-    # Copies belong to the original, even when this card is a repost.
+    # Likes, reposts and saves follow the original; comment threads stay
+    # on the individual post. No extra queries per card.
     # A take has its own snapshot and therefore still uses its own pk.
-    saved_source = Coalesce(OuterRef("repost_of_id"), OuterRef("pk"))
+    source = Coalesce(OuterRef("repost_of_id"), OuterRef("pk"))
     return queryset.annotate(
-        like_total=total(PostLike, "post"),
+        like_total=total(PostLike, "post", original=True),
         comment_total=total(PostComment, "post"),
-        repost_total=total(Post, "repost_of"),
+        repost_total=total(Post, "repost_of", original=True),
         viewer_liked=Exists(
-            PostLike.objects.filter(post=OuterRef("pk"), user=viewer)
+            PostLike.objects.filter(post=source, user=viewer)
         ),
         viewer_reposted=Exists(
-            Post.objects.filter(repost_of=OuterRef("pk"), author=viewer)
+            Post.objects.filter(repost_of=source, author=viewer)
         ),
         tried_total=total(PostTried, "post"),
         viewer_tried=Exists(PostTried.objects.filter(post=OuterRef("pk"), user=viewer)),
@@ -3704,13 +3705,13 @@ def annotate_social_counts(viewer, queryset):
             Value(0),
         ),
         viewer_saved=Exists(
-            WorkoutTemplate.objects.filter(source_post=saved_source, owner=viewer)
+            WorkoutTemplate.objects.filter(source_post=source, owner=viewer)
         )
         | Exists(
-            SavedFoodMeal.objects.filter(source_post=saved_source, owner=viewer)
+            SavedFoodMeal.objects.filter(source_post=source, owner=viewer)
         )
         | Exists(
-            Cookbook.objects.filter(source_post=saved_source, owner=viewer)
+            Cookbook.objects.filter(source_post=source, owner=viewer)
         ),
     )
 
@@ -4627,7 +4628,8 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
     )
     @action(detail=True, methods=["post", "delete"])
     def like(self, request, pk=None):
-        post = self.get_object()
+        card = self.get_object()
+        post = card.repost_of or card
         profile = self.owner_profile()
         if request.method == "POST":
             # get_or_create rather than create: a second tap, or a retry of a
@@ -4637,7 +4639,7 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
                 notify(post.author, profile, Notification.Kind.LIKE, post=post)
         else:
             PostLike.objects.filter(post=post, user=profile).delete()
-        return Response(self._card(post.pk))
+        return Response(self._card(card.pk))
 
     @extend_schema(
         methods=["POST"],

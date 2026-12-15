@@ -4510,7 +4510,7 @@ class PostSerializer(PublicationFieldsMixin, serializers.ModelSerializer):
     #: such as the one a create reads back, has no annotation behind it.
     def get_like_count(self, post) -> int:
         counted = getattr(post, "like_total", None)
-        return counted if counted is not None else post.likes.count()
+        return counted if counted is not None else (post.repost_of or post).likes.count()
 
     def get_comment_count(self, post) -> int:
         counted = getattr(post, "comment_total", None)
@@ -4522,7 +4522,7 @@ class PostSerializer(PublicationFieldsMixin, serializers.ModelSerializer):
 
     def get_repost_count(self, post) -> int:
         counted = getattr(post, "repost_total", None)
-        return counted if counted is not None else post.reposts.count()
+        return counted if counted is not None else (post.repost_of or post).reposts.count()
 
     def get_viewer_is_author(self, post) -> bool:
         viewer = self._viewer()
@@ -4533,14 +4533,14 @@ class PostSerializer(PublicationFieldsMixin, serializers.ModelSerializer):
         if flagged is not None:
             return bool(flagged)
         viewer = self._viewer()
-        return bool(viewer) and post.likes.filter(user=viewer).exists()
+        return bool(viewer) and (post.repost_of or post).likes.filter(user=viewer).exists()
 
     def get_viewer_has_reposted(self, post) -> bool:
         flagged = getattr(post, "viewer_reposted", None)
         if flagged is not None:
             return bool(flagged)
         viewer = self._viewer()
-        return bool(viewer) and post.reposts.filter(author=viewer).exists()
+        return bool(viewer) and (post.repost_of or post).reposts.filter(author=viewer).exists()
 
     def _visible_repost_targets(self):
         """Which reposted originals this viewer may see, for the whole page.
