@@ -2157,6 +2157,18 @@ class WorkoutScheduleSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Workout does not belong to this user.")
         return value
 
+    def create(self, validated_data):
+        # The app may retry a date assignment after losing its response.
+        # Reuse the unique row without changing notes, rotation or repeat
+        # ownership. Never silently discard a conflicting notes edit.
+        notes = validated_data.pop("notes", "")
+        row, created = WorkoutSchedule.objects.get_or_create(
+            **validated_data, defaults={"notes": notes}
+        )
+        if not created and notes and notes != row.notes:
+            raise serializers.ValidationError({"notes": "Edit the existing schedule to change its notes."})
+        return row
+
 
 class PlannerSyncSerializer(serializers.Serializer):
     """The range of scheduled days to give planner tasks to.

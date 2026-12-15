@@ -1128,6 +1128,98 @@ class PersonalSaveTests(PublicationTestMixin, APITestCase):
         self.assertEqual(renamed.status_code, 200, renamed.data)
         self.assertEqual(self.card(self.reader_token, workout)["workout"], before)
 
+    def test_workout_repost_saves_one_private_plan_and_applies_it_once(self):
+        original = self.workout(self.mia_token)["id"]
+        same_name = WorkoutTemplate.objects.create(owner=self.reader, name="Workout")
+        self.authenticate(self.reader_token)
+        self.assertEqual(self.client.post(f"{POSTS}{original}/repost/").status_code, 200)
+        repost = Post.objects.get(author=self.reader, repost_of_id=original)
+        saved = self.client.post(f"{POSTS}{repost.pk}/save-workout/")
+        self.assertEqual(saved.status_code, 201, saved.data)
+        template = saved.data["workout"]
+        self.assertNotEqual(template, same_name.pk)
+        self.assertTrue(saved.data["renamed"])
+        self.assertTrue(self.card(self.reader_token, repost.pk)["viewer_saved"])
+        self.assertTrue(self.card(self.reader_token, original)["viewer_saved"])
+        again = self.client.post(f"{POSTS}{original}/save-workout/")
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.data["workout"], template)
+        library = self.page(self.reader_token, "/api/v1/workouts/")
+        self.assertEqual(library[template]["exercises"][0]["target_sets"], 3)
+        day = "/api/v1/schedules/"
+        self.assertFalse(self.page(self.reader_token, day))
+        payload = {"workout": template, "scheduled_date": "2026-12-14"}
+        for _ in range(2):
+            result = self.client.post(day, payload, format="json")
+            self.assertEqual(result.status_code, 201, result.data)
+            self.assertEqual(result.data["workout"], template)
+        self.assertEqual(len(self.page(self.reader_token, day)), 1)
+        self.assertFalse(self.card(self.jules_token, repost.pk)["viewer_saved"])
+        self.assertNotIn(template, self.page(self.jules_token, "/api/v1/workouts/"))
+        self.assertEqual(self.client.post(day, payload, format="json").status_code, 400)
+
+    def test_a_timed_workout_needs_no_lifting_sets_but_empty_lifting_is_refused(self):
+        self.authenticate(self.reader_token)
+        for activity, family in [("tennis", "lifting"), ("running", "running"), ("weightlifting", "lifting")]:
+            post = workout_post(self.mia, workout_type=family)
+            snapshot = post.workout
+            snapshot.activity = activity
+            snapshot.exercises.all().delete()
+            snapshot.summarise([])
+            snapshot.save()
+            result = self.client.post(f"{POSTS}{post.pk}/save-workout/")
+            if activity == "weightlifting":
+                self.assertEqual(result.status_code, 400)
+                continue
+            self.assertEqual(result.status_code, 201, result.data)
+            template = WorkoutTemplate.objects.get(pk=result.data["workout"], owner=self.reader)
+            self.assertEqual(template.activity, activity)
+            self.assertEqual(template.workout_exercises.count(), 0)
+
+    def test_recipe_repost_tracks_the_original_in_the_chosen_cookbook(self):
+        recipe = self.recipe(self.mia_token)["id"]
+        self.authenticate(self.jules_token)
+        self.client.post(f"{POSTS}{recipe}/repost/")
+        repost = Post.objects.get(author=self.jules, repost_of_id=recipe)
+        self.authenticate(self.reader_token)
+        saved = self.save_meal(repost.pk)
+        self.assertEqual(saved.status_code, 201)
+        meal = SavedFoodMeal.objects.get(pk=saved.data["meal"], owner=self.reader)
+        self.assertEqual(meal.cookbook.name, "Saved from the feed")
+        self.assertTrue(self.card(self.reader_token, repost.pk)["viewer_saved"])
+        self.assertEqual(self.save_meal(recipe).data["meal"], meal.pk)
+        self.assertFalse(self.card(self.jules_token, repost.pk)["viewer_saved"])
+
+    def test_hidden_workout_cannot_be_saved_through_a_repost(self):
+        original = self.workout(self.mia_token)["id"]
+        self.authenticate(self.jules_token)
+        self.client.post(f"{POSTS}{original}/repost/")
+        repost = Post.objects.get(author=self.jules, repost_of_id=original)
+        Post.objects.filter(pk=original).update(is_hidden=True)
+        self.authenticate(self.reader_token)
+        for pk in (original, repost.pk):
+            self.assertEqual(self.client.post(f"{POSTS}{pk}/save-workout/").status_code, 404)
+        self.assertFalse(WorkoutTemplate.objects.filter(owner=self.reader).exists())
+
+    def test_retry_keeps_existing_notes_and_zero_set_legacy_rows_get_one_set(self):
+        post = workout_post(self.mia)
+        post.workout.exercises.update(set_count=0)
+        self.authenticate(self.reader_token)
+        template = self.client.post(f"{POSTS}{post.pk}/save-workout/").data["workout"]
+        workout = WorkoutTemplate.objects.get(pk=template)
+        self.assertEqual(workout.workout_exercises.get().target_sets, 1)
+        existing = workout.schedule_entries.create(
+            owner=self.reader, scheduled_date="2026-12-14", notes="Keep these"
+        )
+        payload = {"workout": template, "scheduled_date": "2026-12-14"}
+        response = self.client.post("/api/v1/schedules/", payload, format="json")
+        self.assertEqual(response.data["id"], existing.pk)
+        self.assertEqual(response.data["notes"], "Keep these")
+        payload["notes"] = "Replace these"
+        self.assertEqual(self.client.post("/api/v1/schedules/", payload, format="json").status_code, 400)
+        existing.refresh_from_db()
+        self.assertEqual(existing.notes, "Keep these")
+
     def test_saving_copies_no_media(self):
         recipe = self.recipe(
             self.mia_token, content_type="image/jpeg", image_base64=as_base64(photo_bytes()),
