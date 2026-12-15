@@ -56,7 +56,7 @@ from .moderation import CONSENT_HEADER_NAME, check_public_content
 from .save_recovery import IDEMPOTENCY_KEY_PARAMETER, IdempotentCreateMixin
 from .cookbook_serializers import (CookbookDestinationSerializer, CookbookSerializer,
                                    PublishedCookbookSerializer)
-from .activities import ACTIVITIES, label as activity_label, session_trained
+from .activities import ACTIVITIES, counts_by_time, label as activity_label, session_trained
 from .schedule_sync import (
     delete_schedule_rows,
     lock_schedule_rows,
@@ -3656,13 +3656,13 @@ def annotate_social_counts(viewer, queryset):
     `distinct=True` on every aggregate, which is a full pass per count; a
     correlated subquery is one indexed lookup and cannot inflate a row.
     """
-    def total(model, field):
+    def total(model, field, *, original=False):
         rows = model.objects.all()
         if model is PostComment:
             rows = visible_comments_for(viewer, rows)
         return Coalesce(
             Subquery(
-                rows.filter(**{field: OuterRef("pk")})
+                rows.filter(**{field: source if original else OuterRef("pk")})
                 .order_by()
                 .values(field)
                 .annotate(n=Count("pk"))
@@ -3671,15 +3671,19 @@ def annotate_social_counts(viewer, queryset):
             Value(0),
         )
 
+    # Likes, reposts and saves follow the original; comment threads stay
+    # on the individual post. No extra queries per card.
+    # A take has its own snapshot and therefore still uses its own pk.
+    source = Coalesce(OuterRef("repost_of_id"), OuterRef("pk"))
     return queryset.annotate(
-        like_total=total(PostLike, "post"),
+        like_total=total(PostLike, "post", original=True),
         comment_total=total(PostComment, "post"),
-        repost_total=total(Post, "repost_of"),
+        repost_total=total(Post, "repost_of", original=True),
         viewer_liked=Exists(
-            PostLike.objects.filter(post=OuterRef("pk"), user=viewer)
+            PostLike.objects.filter(post=source, user=viewer)
         ),
         viewer_reposted=Exists(
-            Post.objects.filter(repost_of=OuterRef("pk"), author=viewer)
+            Post.objects.filter(repost_of=source, author=viewer)
         ),
         tried_total=total(PostTried, "post"),
         viewer_tried=Exists(PostTried.objects.filter(post=OuterRef("pk"), user=viewer)),
@@ -3700,13 +3704,13 @@ def annotate_social_counts(viewer, queryset):
             Value(0),
         ),
         viewer_saved=Exists(
-            WorkoutTemplate.objects.filter(source_post=OuterRef("pk"), owner=viewer)
+            WorkoutTemplate.objects.filter(source_post=source, owner=viewer)
         )
         | Exists(
-            SavedFoodMeal.objects.filter(source_post=OuterRef("pk"), owner=viewer)
+            SavedFoodMeal.objects.filter(source_post=source, owner=viewer)
         )
         | Exists(
-            Cookbook.objects.filter(source_post=OuterRef("pk"), owner=viewer)
+            Cookbook.objects.filter(source_post=source, owner=viewer)
         ),
     )
 
@@ -4623,7 +4627,8 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
     )
     @action(detail=True, methods=["post", "delete"])
     def like(self, request, pk=None):
-        post = self.get_object()
+        card = self.get_object()
+        post = card.repost_of or card
         profile = self.owner_profile()
         if request.method == "POST":
             # get_or_create rather than create: a second tap, or a retry of a
@@ -4633,7 +4638,7 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
                 notify(post.author, profile, Notification.Kind.LIKE, post=post)
         else:
             PostLike.objects.filter(post=post, user=profile).delete()
-        return Response(self._card(post.pk))
+        return Response(self._card(card.pk))
 
     @extend_schema(
         methods=["POST"],
@@ -4738,6 +4743,7 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
         ),
     )
     @action(detail=True, methods=["post"], url_path="save-workout")
+    @transaction.atomic
     def save_workout(self, request, pk=None):
         post = self.get_object()
         owner = self.owner_profile()
@@ -4749,10 +4755,16 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
             raise ValidationError({"post": "That post is not a workout."})
 
         exercises = list(snapshot.exercises.all())
-        if not exercises:
+        # A run or tennis session is a plan in its own right. An empty
+        # strength snapshot, on the other hand, cannot be followed.
+        if not exercises and not counts_by_time(snapshot.activity, snapshot.workout_type):
             raise ValidationError(
                 {"post": "That workout has no exercises to save."}
             )
+
+        # Serialize the existence check and name selection for this saver.
+        # A concurrent save via another card or device returns the same copy.
+        RepbaseUser.objects.select_for_update().get(pk=owner.pk)
 
         # Already saved from this post: hand back what is there. See the note
         # on save_meal -- a second tap is the same request, not a second one.
@@ -4774,51 +4786,47 @@ class PostViewSet(AttachmentDetailMixin, ThrottleByActionMixin, OwnedViewSetMixi
                 status=status.HTTP_200_OK,
             )
 
-        name = self._free_copy_name(
-            set(
-                WorkoutTemplate.objects.filter(owner=owner)
-                .values_list("name", flat=True)
-            ),
-            snapshot.title,
-            source.author,
-            "Workout",
-        )
-        # The activity the post went out with, when this server knows it, and
-        # its family with it; otherwise the snapshot's type, and save() takes
-        # that type's default activity.
         activity = snapshot.activity if snapshot.activity in ACTIVITIES else ""
-        with transaction.atomic():
-            template = WorkoutTemplate.objects.create(
-                owner=owner,
-                name=name,
-                source_post=source,
-                workout_type=(
-                    ACTIVITIES[activity].family if activity
-                    else snapshot.workout_type or WorkoutTemplate.WorkoutType.LIFTING
-                ),
-                activity=activity,
+        family = (ACTIVITIES[activity].family if activity else
+                  snapshot.workout_type or WorkoutTemplate.WorkoutType.LIFTING)
+        # A manual create or rename can claim the suggested name even while
+        # social saves are serialized. Retry only a genuine name collision.
+        taken = set(WorkoutTemplate.objects.filter(owner=owner).values_list("name", flat=True))
+        while True:
+            name = self._free_copy_name(taken, snapshot.title, source.author, "Workout")
+            try:
+                with transaction.atomic():
+                    template = WorkoutTemplate.objects.create(
+                        owner=owner, name=name, source_post=source,
+                        workout_type=family, activity=activity,
+                    )
+                break
+            except IntegrityError:
+                if not WorkoutTemplate.objects.filter(owner=owner, name=name).exists():
+                    raise
+                taken.add(name)
+
+        visible = Exercise.objects.filter(
+            Q(created_by__isnull=True) | Q(created_by=owner)
+        )
+        for order, line in enumerate(exercises, start=1):
+            # The exercise `?name=` would hand this reader -- their own,
+            # then the shared one, by name and then by alias -- and a new
+            # one only when there is none. Shared first, as this was, put
+            # the copy's sets beside the reader's own history rather than
+            # in it; and a private "Bench Press" per person who saves a
+            # workout would fork the exercise that progress and personal
+            # records are grouped by.
+            exercise = (
+                exercises_named(visible, line.name, owner).first()
+                or Exercise.objects.create(name=line.name, created_by=owner)
             )
-            visible = Exercise.objects.filter(
-                Q(created_by__isnull=True) | Q(created_by=owner)
+            WorkoutExercise.objects.create(
+                workout=template,
+                exercise=exercise,
+                order=order,
+                target_sets=line.set_count or 1,
             )
-            for order, line in enumerate(exercises, start=1):
-                # The exercise `?name=` would hand this reader -- their own,
-                # then the shared one, by name and then by alias -- and a new
-                # one only when there is none. Shared first, as this was, put
-                # the copy's sets beside the reader's own history rather than
-                # in it; and a private "Bench Press" per person who saves a
-                # workout would fork the exercise that progress and personal
-                # records are grouped by.
-                exercise = (
-                    exercises_named(visible, line.name, owner).first()
-                    or Exercise.objects.create(name=line.name, created_by=owner)
-                )
-                WorkoutExercise.objects.create(
-                    workout=template,
-                    exercise=exercise,
-                    order=order,
-                    target_sets=line.set_count or None,
-                )
 
         return Response(
             SavedWorkoutResultSerializer(

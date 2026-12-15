@@ -31,6 +31,21 @@ class PostLikeTests(APITestCase):
         self.assertEqual(PostLike.objects.filter(post=self.post, user=self.reader_profile).count(), 1)
         self.assertEqual(Notification.objects.filter(post=self.post, kind=Notification.Kind.LIKE).count(), 1)
 
+    def test_original_and_repost_keep_one_like_after_refresh(self):
+        root = "/api/v1/social/posts/"
+        self.assertEqual(self.client.post(f"{root}{self.post.pk}/repost/").status_code, 200)
+        repost = Post.objects.get(repost_of=self.post, author=self.reader_profile)
+        self.assertEqual(self.client.post(self.url).status_code, 200)
+        repost_url = f"{root}{repost.pk}/"
+        refreshed = self.client.get(repost_url).data
+        self.assertTrue(refreshed["viewer_has_liked"])
+        self.assertTrue(refreshed["viewer_has_reposted"])
+        self.assertEqual(refreshed["like_count"], 1)
+        self.assertEqual(refreshed["repost_count"], 1)
+        self.assertEqual(self.client.delete(f"{repost_url}like/").status_code, 200)
+        self.assertFalse(self.client.get(f"{root}{self.post.pk}/").data["viewer_has_liked"])
+        self.assertEqual(self.client.get(repost_url).data["like_count"], 0)
+
     def test_repeated_like_and_unlike_are_idempotent(self):
         for _ in range(2):
             response = self.client.post(self.url)

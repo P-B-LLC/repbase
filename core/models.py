@@ -4201,6 +4201,34 @@ class SocialRolloutEvent(models.Model):
         return f"{self.flag}: {self.from_stage} -> {self.to_stage}"
 
 
+class DirectMessage(models.Model):
+    """One private copy, with the sender's retry key scoped to that account."""
+    sender = models.ForeignKey(RepbaseUser, on_delete=models.CASCADE, related_name="sent_messages")
+    recipient = models.ForeignKey(RepbaseUser, on_delete=models.CASCADE, related_name="received_messages")
+    client_id = models.UUIDField()
+    body = models.CharField(max_length=1000)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(sender=models.F("recipient")), name="dm_different_users"),
+            models.UniqueConstraint(fields=["sender", "client_id"], name="dm_sender_retry"),
+        ]
+        indexes = [
+            models.Index(fields=["sender", "recipient", "-id"], name="dm_sent_pair"),
+            models.Index(fields=["recipient", "sender", "-id"], name="dm_received_pair"),
+            models.Index(fields=["recipient", "sender", "id"], condition=models.Q(read_at=None), name="dm_unread"),
+        ]
+
+
+class DirectMessageReport(models.Model):
+    """Only a recipient can report a message. Only that message goes to review."""
+    message = models.OneToOneField(DirectMessage, on_delete=models.CASCADE, related_name="report")
+    created_at = models.DateTimeField(auto_now_add=True)
+    reviewed = models.BooleanField(default=False)
+
+
 class PostComment(models.Model):
     """A reply on a post, or on another reply.
 

@@ -324,6 +324,8 @@ REST_FRAMEWORK = {
         # Registration from one address, which is how throwaway accounts get
         # made in bulk.
         'register': os.environ.get('REPBASE_THROTTLE_REGISTER', '10/day'),
+        'direct_message': '30/minute',
+        'message_report': '30/hour',
         # Writes that create content other people see.
         'post': os.environ.get('REPBASE_THROTTLE_POST', '60/hour'),
         # Asking for a reset code, and guessing at one. Both are cheap to

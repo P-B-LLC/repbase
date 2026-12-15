@@ -1,4 +1,5 @@
 from django.urls import path
+from .direct_messages import InboxView, ThreadView, MarkReadView, MessageReportView
 from .consent_views import SafetyConsentView, AccountAgreementView
 from .cookbook_views import CookbookViewSet
 from .calendar_sharing_views import (CalendarInvitationViewSet, CalendarShareRecipientViewSet,
@@ -110,6 +111,10 @@ router.register("step-counts", DailyStepCountViewSet, basename="step-count")
 from .sound_views import PromptsView, RestoreSoundView, SoundPostsView, SoundsView, SoundView  # noqa: E402
 
 urlpatterns = [
+    path("social/inbox/", InboxView.as_view(), name="direct-inbox"),
+    path("social/inbox/<int:peer_id>/", ThreadView.as_view(), name="direct-thread"),
+    path("social/inbox/<int:peer_id>/read/", MarkReadView.as_view(), name="direct-read"),
+    path("social/inbox/messages/<int:message_id>/report/", MessageReportView.as_view(), name="direct-report"),
     path("integrations/apple-health/", AppleHealthConnectionView.as_view(), name="apple-health-connection"),
     path("integrations/workouts/", HealthWorkoutListView.as_view(), name="health-workouts"),
     path('me/agreements/', AccountAgreementView.as_view(), name='account-agreements'),

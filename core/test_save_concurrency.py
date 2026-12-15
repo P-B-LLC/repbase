@@ -33,6 +33,18 @@ class SaveConcurrencyTests(RepbaseAPITestMixin, APITransactionTestCase):
             results = [pool.submit(send) for _ in range(2)]
             return [result.result(timeout=20) for result in results]
 
+    def test_concurrent_social_workout_save_and_apply(self):
+        from .fixtures_for_tests import workout_post
+        _, author, _ = self.create_account("workout-poster")
+        post = workout_post(author)
+        statuses = self.concurrently_post(f"/api/v1/social/posts/{post.pk}/save-workout/", {})
+        self.assertCountEqual(statuses, [200, 201])
+        template = WorkoutTemplate.objects.get(owner=self.profile, source_post=post)
+        self.assertEqual(self.concurrently_post("/api/v1/schedules/", {
+            "workout": template.pk, "scheduled_date": "2026-12-14",
+        }), [201, 201])
+        self.assertEqual(template.schedule_entries.count(), 1)
+
     def test_concurrent_create_replay(self):
         statuses = self.concurrently_post('/api/v1/planner/', {
             'title': 'Walk', 'scheduled_date': '2026-09-12', 'kind': 'task', 'category': 'other',

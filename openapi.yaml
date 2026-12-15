@@ -5528,6 +5528,142 @@ paths:
               schema:
                 $ref: '#/components/schemas/ImpressionResult'
           description: ''
+  /api/v1/social/inbox/:
+    get:
+      operationId: directInbox
+      parameters:
+      - in: query
+        name: before
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      tags:
+      - social
+      security:
+      - tokenAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectInbox'
+          description: ''
+  /api/v1/social/inbox/{peer_id}/:
+    get:
+      operationId: directHistory
+      parameters:
+      - in: query
+        name: after
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: query
+        name: before
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      - in: path
+        name: peer_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - social
+      security:
+      - tokenAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatPage'
+          description: ''
+    post:
+      operationId: directSend
+      parameters:
+      - in: path
+        name: peer_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - social
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectTextRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DirectTextRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DirectTextRequest'
+        required: true
+      security:
+      - tokenAuth: []
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatLine'
+          description: ''
+  /api/v1/social/inbox/{peer_id}/read/:
+    post:
+      operationId: directRead
+      parameters:
+      - in: path
+        name: peer_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - social
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectReceiptRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DirectReceiptRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DirectReceiptRequest'
+        required: true
+      security:
+      - tokenAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/v1/social/inbox/messages/{message_id}/report/:
+    post:
+      operationId: directReport
+      parameters:
+      - in: path
+        name: message_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - social
+      security:
+      - tokenAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/v1/social/notifications/:
     get:
       operationId: social_notifications_list
@@ -7982,6 +8118,35 @@ components:
       - confirm_username
       - reason
       - version
+    ChatLine:
+      type: object
+      properties:
+        id:
+          type: integer
+        sender_id:
+          type: integer
+        body:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - body
+      - created_at
+      - id
+      - sender_id
+    ChatPage:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatLine'
+        has_more:
+          type: boolean
+      required:
+      - has_more
+      - results
     ClearScheduleResult:
       type: object
       description: How many planned days were cleared.
@@ -8445,6 +8610,41 @@ components:
           type: boolean
       required:
       - resolved
+    DirectInbox:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboxEntry'
+        has_more:
+          type: boolean
+      required:
+      - has_more
+      - results
+    DirectReceiptRequest:
+      type: object
+      properties:
+        through:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+      required:
+      - through
+    DirectTextRequest:
+      type: object
+      properties:
+        client_id:
+          type: string
+          format: uuid
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      required:
+      - body
+      - client_id
     DisciplinesEnum:
       enum:
       - powerlifting
@@ -9683,6 +9883,22 @@ components:
           default: false
       required:
       - recorded
+    InboxEntry:
+      type: object
+      properties:
+        peer_id:
+          type: integer
+        username:
+          type: string
+        latest:
+          $ref: '#/components/schemas/ChatLine'
+        unread:
+          type: boolean
+      required:
+      - latest
+      - peer_id
+      - unread
+      - username
     InitialWorkoutExercise:
       type: object
       properties:
